@@ -1,21 +1,28 @@
 # npm.release
 
-本仓库仅负责发布 Pubinfo 的 npm 包。目前发布 `@pubinfo/ui`；UI 源代码、开发和构建仍在私有的 `pubinfo-ai-labs/ui` 仓库。本仓库不保存 UI 源代码，不读取私有仓库，也不保存 npm Token。
+本仓库用 GitHub Actions OIDC 向 npm 发布 UI 和五个独立页面包。构建在各自的源码仓库完成。本仓库只读取公开的 GitHub Release，不读取私有源码，也不保存 npm Token。
 
-## 发布流程
+| npm 包 | GitHub Release 标签 | 发布环境 |
+| --- | --- | --- |
+| `@pubinfo/ui` | `ui-v<version>` | `npm-publish` |
+| `@pubinfo/knowledge-remote` | `knowledge-remote-v<version>` | `npm-pages` |
+| `@pubinfo/memory-remote` | `memory-remote-v<version>` | `npm-pages` |
+| `@pubinfo/skills-remote` | `skills-remote-v<version>` | `npm-pages` |
+| `@pubinfo/mcp-remote` | `mcp-remote-v<version>` | `npm-pages` |
+| `@pubinfo/workflow-remote` | `workflow-remote-v<version>` | `npm-pages` |
 
-1. `ui` 仓库发布 `v<version>` 版本，通过检查并构建 npm 包。
-2. 私有仓库中的发布流程使用 GitHub App 创建本仓库的 `ui-v<version>` Release，并上传 `pubinfo-ui-<version>.tgz` 和 `pubinfo-ui-<version>.tgz.sha256`。GitHub App 只安装在本仓库，授予 `Contents: write`（及默认的 Metadata: read）。私钥保存在 `ui` 的 Actions Secret `NPM_RELEASE_APP_PRIVATE_KEY` 中，Client ID 保存在 `NPM_RELEASE_APP_CLIENT_ID` 变量中。
-3. Release 发布事件自动触发 `publish.yml`。工作流校验标签、SHA256、包名、版本和清单，再使用 GitHub Actions OIDC 将压缩包直接发布到 npm。稳定版使用 `latest`，预发布版使用 `next`；相同版本、相同产物的重复执行会跳过，已存在但产物不同则失败。流程不安装包的依赖、不执行包内脚本。
+## 发布
 
-`<version>` 须为规范 SemVer，如 `0.2.0`、`0.2.0-rc.1`；不使用 `+build`（npm 发布时不保留该元数据）。GitHub Release 的预发布状态须与 SemVer 一致，压缩包和校验文件必须是唯二的附件。校验文件采用 `sha256sum` 格式，即 64 位十六进制 SHA256、两个空格、压缩包文件名和换行。
+1. 在源码仓库测试、构建并检查包内容。UI 沿用已有的 `v<version>` 发布流程。页面按模块和版本分别交付，只有本次要发布的页面需要创建 Release。
+2. 从本仓库的 `main` 创建对应标签的 Release，只附带一个 npm 压缩包和一个同名 SHA256 文件。发布后会自动触发 [publish.yml](.github/workflows/publish.yml)。Release 附件和日志都公开，只允许包含确认可公开发布的内容。
+3. 校验任务使用 `main` 的脚本，核对标签、版本、附件、校验和、清单和 npm 已发布记录。相同版本与内容会跳过，版本相同但内容不同会失败。只有需要正式发布时，独立任务才会使用对应环境申请 OIDC 权限。任务按 ID 下载同一份包并复核 SHA256，不安装依赖或执行包内脚本。稳定版使用 `latest`，预发布版使用 `next`。
 
-压缩包的 `package/package.json` 必须包含：
+版本使用规范 SemVer，如 `1.2.3`、`1.2.3-rc.1`。不允许 `+build`。Release 预发布状态须与版本一致。举例，`knowledge-remote-v1.2.3` 的附件是 `pubinfo-knowledge-remote-1.2.3.tgz` 和 `pubinfo-knowledge-remote-1.2.3.tgz.sha256`。校验文件用 `sha256sum` 格式，包含 64 位十六进制 SHA256、两个空格、压缩包文件名和换行。
+
+包内 `package/package.json` 的包名、版本必须与标签一致，并设置以下两项。
 
 ```json
 {
-  "name": "@pubinfo/ui",
-  "version": "0.2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/pubinfo-ai-labs/npm.release.git"
@@ -24,41 +31,31 @@
 }
 ```
 
-公开仓库的 npm provenance 证明此发布工作流及上传的包，不表示私有 UI 源码已公开或可由外部重新构建。Release 附件和 Actions 日志均公开，应只上传原本计划发布到 npm 的内容。
+页面包只接受上述字段、`name`、`version`、可选的 `description`、`files: ["dist"]` 及 `exports: {"./mf-manifest.json":"./dist/mf-manifest.json"}`。除包清单和可选的 README.md，文件都应在 `dist/`。必须提供 `THIRD-PARTY-NOTICE.txt`、与页面同名的 `mf-manifest.json` 模块、`module` 暴露项、入口和引用的静态资源。拒绝源码目录、链接、安装脚本、依赖、调试文件和私有配置。
+
+npm provenance 证明发布工作流及实际上传的包。私有源码和构建过程仍由各源码仓库管理。
 
 ## 一次性配置
 
 ### GitHub
 
-- 本仓库须为公开仓库，默认分支为 `main`，保护 `main` 的推送和工作流变更，不允许发布 App 绕过分支保护。仅授权发布人员或 App 创建 `ui-v*` 标签，建议启用不可变 Release。
-- 在 Settings → Environments 创建 `npm-publish`，将部署分支及标签限制为 `main` 和 `ui-v*`。如需全自动发布，不配置必须人工批准的规则。发布流程使用 GitHub-hosted runner，不需要私有 runner。
+- 本仓库保持公开，保护默认分支 `main` 和工作流变更。仅授权发布人员或指定 GitHub App 创建对应标签，建议启用不可变 Release。
+- 在 Settings → Environments 分别限制部署来源。两个环境都允许分支 `main` 用于手动重试。`npm-publish` 额外只允许标签 `ui-v*`。`npm-pages` 额外只允许 `knowledge-remote-v*`、`memory-remote-v*`、`skills-remote-v*`、`mcp-remote-v*`、`workflow-remote-v*`。
+- 自动交付使用仅安装在本仓库、具有 Contents 写权限和默认 Metadata 读权限的 GitHub App，不允许绕过分支保护。在源仓库配置 `NPM_RELEASE_APP_CLIENT_ID` 变量和 `NPM_RELEASE_APP_PRIVATE_KEY` 密钥，只让交付任务使用。
 
 ### npm
 
-在 [`@pubinfo/ui` 包页面](https://www.npmjs.com/package/@pubinfo/ui) → Settings → Trusted Publisher 中配置：
+在每个待发布包的 Settings → Trusted Publisher 中选择 GitHub Actions。Organization or user 填 `pubinfo-ai-labs`，Repository 填 `npm.release`，Workflow filename 填 `publish.yml`，Environment name 按上表填写。勾选 Allow npm publish，保留 Allow npm dist-tag 未选。
 
-| 字段 | 值 |
-| --- | --- |
-| Publisher | GitHub Actions |
-| Label（可选） | Pubinfo npm release |
-| Organization or user | `pubinfo-ai-labs` |
-| Repository | `npm.release` |
-| Workflow filename | `publish.yml` |
-| Environment name | `npm-publish` |
-| Allow npm publish | 勾选 |
-| Allow npm dist-tag | 不勾选 |
+按 [npm Trusted Publishing 文档](https://docs.npmjs.com/trusted-publishers/)，新连接必须在 2 天内完成首次成功发布。请在包准备好后再建立连接。仅运行校验无法激活连接。首次发布后可按团队策略调整 Token 权限。
 
-新建连接必须在 **2 天内完成首次成功发布**，否则连接过期，须删除后重新创建。应在下一个实际版本已准备好时配置；创建连接或仅执行校验不算成功发布。首次 OIDC 发布成功后，可在 npm 的 Publishing access 中要求 2FA 并禁止 bypass 2FA 的 Token，撤销不再需要的旧 npm 发布 Token。
+## 校验与重试
 
-官方文档：[npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/)。
+打开 Actions → Publish Pubinfo packages to npm → Run workflow，选择 `main` 并输入已发布的标签。默认开启 `dry_run`，只校验附件和 npm 已有记录，不申请 OIDC 权限。确认无误后关闭它才会尝试发布。同一产物不会重复提交，也不会改变 dist-tag。不要用其他产物复用同一版本。
 
-## 重试和验证
-
-如果 npm 发布失败，在 Actions → Publish @pubinfo/ui to npm → Run workflow 中选择 `main` 并填写已经发布的 `ui-v<version>` 标签。`dry_run` 默认开启，只下载并验证产物，查询当前 npm 版本，不申请 OIDC 发布凭据；关闭后才尝试发布。已发布的同一产物不会重复提交，也不会改变 dist-tag。不要用不同产物复用同一版本。
-
-本地校验不访问 npm 或创建 GitHub Release：
+本地执行以下检查不会创建 Release 或访问 npm。
 
 ```sh
 python3 -B -m unittest discover -s tests -v
-actionlint .github/workflows/publish.yml
+actionlint .github/workflows/*.yml
 ```

@@ -1,4 +1,4 @@
-name: Publish @pubinfo/ui to npm
+name: Publish Pubinfo packages to npm
 
 on:
   release:
@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: '已发布的 Release 标签（ui-v<version>）'
+        description: '已发布的 Release 标签（如 ui-v1.2.3 或知识库的 knowledge-remote-v1.2.3）'
         type: string
         required: true
       dry_run:
@@ -16,7 +16,7 @@ on:
 
 # 同一版本的重复请求串行执行，已发布的相同产物可安全跳过。
 concurrency:
-  group: npm-ui-${{ github.event.release.tag_name || inputs.tag }}
+  group: npm-release-${{ github.event.release.tag_name || inputs.tag }}
   cancel-in-progress: false
 
 permissions: {}
@@ -25,13 +25,20 @@ jobs:
   validate:
     if: >-
       github.repository == 'pubinfo-ai-labs/npm.release' &&
-      ((github.event_name == 'release' && startsWith(github.event.release.tag_name, 'ui-v')) ||
+      ((github.event_name == 'release' && (
+          startsWith(github.event.release.tag_name, 'ui-v') ||
+          startsWith(github.event.release.tag_name, 'knowledge-remote-v') ||
+          startsWith(github.event.release.tag_name, 'memory-remote-v') ||
+          startsWith(github.event.release.tag_name, 'skills-remote-v') ||
+          startsWith(github.event.release.tag_name, 'mcp-remote-v') ||
+          startsWith(github.event.release.tag_name, 'workflow-remote-v'))) ||
        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
     outputs:
+      environment: ${{ steps.verify.outputs.environment }}
       filename: ${{ steps.verify.outputs.filename }}
       sha256: ${{ steps.verify.outputs.sha256 }}
       npm_tag: ${{ steps.verify.outputs.npm_tag }}
@@ -48,24 +55,28 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
-        run: python3 scripts/verify_release.py "$RELEASE_TAG" "$RUNNER_TEMP/ui-release"
+        run: python3 scripts/verify_release.py "$RELEASE_TAG" "$RUNNER_TEMP/npm-release"
       - name: 保存已校验的压缩包
         id: artifact
-        if: steps.verify.outputs.already_published == 'false' && (github.event_name == 'release' || inputs.dry_run == false)
+        if: steps.verify.outputs.already_published == 'false' && (github.event_name == 'release' || github.event.inputs.dry_run == 'false')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: verified-ui-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/ui-release/${{ steps.verify.outputs.filename }}
+          name: verified-npm-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/npm-release/${{ steps.verify.outputs.filename }}
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
 
   publish:
     needs: validate
-    if: needs.validate.outputs.already_published == 'false' && (github.event_name == 'release' || inputs.dry_run == false)
+    if: >-
+      needs.validate.outputs.already_published == 'false' &&
+      (needs.validate.outputs.environment == 'npm-publish' || needs.validate.outputs.environment == 'npm-pages') &&
+      needs.validate.outputs.artifact_id != '' &&
+      (github.event_name == 'release' || github.event.inputs.dry_run == 'false')
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    environment: npm-publish
+    environment: ${{ needs.validate.outputs.environment }}
     permissions:
       id-token: write
     steps:
